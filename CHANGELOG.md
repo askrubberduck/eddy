@@ -6,6 +6,17 @@ repository.
 Versions follow [semantic versioning](https://semver.org/) with the `0.x` caveat the README states:
 **a minor release may break a public API until `1.0.0`.** That is what this document is for.
 
+## 0.4.8 — 2026-11-30
+
+Documentation only. The README is rewritten: a one-line tagline, the features in seven lines, then
+short "first, then" snippets for a domain, a scope, React, `latest`, a second domain, a second
+scope and a test. It compares eddy with Redux Toolkit and Zustand and names what eddy costs.
+Every snippet was run, and each value in its comments is what it printed.
+
+The repository's development tooling no longer pulls a `minimatch` or `glob` with a known
+advisory. The package has no runtime dependencies, so nothing changes for a consumer. The code is
+unchanged from 0.4.7.
+
 ## 0.4.7 — 2026-11-16
 
 Documentation only. The React page shows the binding running on Preact through a `preact/compat`
