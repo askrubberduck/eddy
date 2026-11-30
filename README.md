@@ -1,19 +1,34 @@
 # eddy
 
-**State for TypeScript apps, where the newest async call wins. From
-[askrubberduck](https://github.com/askrubberduck).**
-
-You type `duc`, then `duck`. Two requests go out. `duc` is slower, answers last, and overwrites the
-results for `duck`. Hand-written async state does this unless someone remembers to stop it. In
-eddy, stopping it is one option.
+**State for TypeScript apps: the newest async call wins, slices never import each other, derived
+values read like fields. From [askrubberduck](https://github.com/askrubberduck).**
 
 ```sh
 npm install @askrubberduck/eddy
 ```
 
-## The race, fixed in one line
+## What it takes off your hands
 
-Save as `demo.mts` and run `npx tsx demo.mts`.
+| You have this problem                                    | In eddy                                                 |
+| -------------------------------------------------------- | ------------------------------------------------------- |
+| A slow answer lands last and overwrites a newer one      | `latest: true` on the command                           |
+| Every async action hand-writes `pending` and `error`     | `called`, `done`, `failed` stages on the command        |
+| One slice reacts to another, so it imports it            | `on: { 'search.run.done': ... }`, by address, no import |
+| A value is derived in three places, three ways           | a view: declared once, read like a field                |
+| Two slices update and a render sees only one of them     | one action updates every domain in one transaction      |
+| A preview, a test or a server request needs its own copy | `createScope` again; scopes share nothing               |
+| Three components fire the same request at once           | `join: true`: one request, one shared result            |
+| Each row of a list needs its own local state             | an `instanced` domain, one copy per id                  |
+| Tests sleep until async work is done                     | `await settled(scope)` from `/testing`                  |
+| State must be saved and restored                         | `getState()` out, `preloadedState` back in              |
+
+The two steps below show the first six. The [wiki](https://github.com/askrubberduck/eddy/wiki)
+covers the rest.
+
+## Step 1: one domain, one async command
+
+You type `duc`, then `duck`. Two requests go out. `duc` is slower, answers last, and overwrites the
+results for `duck`. Save this as `demo.mts` and run `npx tsx demo.mts`.
 
 ```ts
 import { cmd, createScope, defineDomain } from '@askrubberduck/eddy'
@@ -75,7 +90,7 @@ What you just used:
   are type-checked everywhere.
 - **`createScope`** holds the state. `emit` sends an action; `read` returns the state.
 
-## A second domain, no import
+## Step 2: a second domain, no import
 
 Add a history of searches that succeeded. It lives in its own domain and never imports `search`.
 Append this to `demo.mts`:
