@@ -1,90 +1,94 @@
 # eddy
 
-**A state manager for TypeScript. From [askrubberduck](https://github.com/askrubberduck).**
+**State for TypeScript apps, where the newest async call wins. From
+[askrubberduck](https://github.com/askrubberduck).**
 
-- **Domains that never import each other.** One domain reacts to another by naming its address, a
-  string the type checker holds to a declared list.
-- **Async calls that cancel themselves.** Mark a command `latest` and a newer call aborts the older
-  one's signal; the stale answer never lands.
-- **Derived values that live in state.** A view is read like a field and recomputes only when its
-  input moves.
+You type `duc`, then `duck`. Two requests go out. `duc` is slower, answers last, and overwrites the
+results for `duck`. Hand-written async state does this unless someone remembers to stop it. In
+eddy, stopping it is one option.
 
-No runtime dependencies. React hooks are an optional import.
-
-Explain your state to a rubber duck and somewhere in the middle of the sentence you hear it: this
-part is a search, that part is a history, and the history only cares when a search comes back. eddy
-lets you write the sentence down.
-
-## How it fits together
-
-```text
-  component · test · socket
-            │
-            │  scope.emit('search.run', { text })
-            ▼
-  ┌─────────────────────────── scope ───────────────────────────┐
-  │                                                             │
-  │   search ─────── 'search.run.done' ───────▶ history         │
-  │   state + views                             state + views   │
-  │                                                             │
-  │   every domain that answers folds in one transaction        │
-  └─────────────────────────────────────────────────────────────┘
-            │
-            │  after commit
-            ▼
-  subscribe · watch · effects · scope.on · useDomain
+```sh
+npm install @askrubberduck/eddy
 ```
 
-Six words carry the model:
+## The race, fixed in one line
 
-- **domain**: a named slice of state with its actions, views and declared neighbours.
-- **action**: something that happens. A `reduce` folds at once; a `cmd` folds, runs a handler, then
-  folds its outcome.
-- **address**: where an action lands, `domain.action`, plus `.done` and `.failed` for a command.
-- **fold**: one action applied to every domain that answers it, all or nothing.
-- **view**: a derived value declared on a domain and read beside its fields.
-- **scope**: the object that holds the state. Two scopes share nothing.
-
-## Sixty seconds
-
-A typeahead and a history of what was searched: two domains, one command, one wire between them.
-Save it as `demo.mts`, run `npx tsx demo.mts`, and it prints what follows.
+Save as `demo.mts` and run `npx tsx demo.mts`.
 
 ```ts
-import { cmd, createScope, defineDomain, reduce, view } from '@askrubberduck/eddy'
+import { cmd, createScope, defineDomain } from '@askrubberduck/eddy'
 import type { Cmd, DomainType } from '@askrubberduck/eddy'
 
-type SearchState = { query: string; results: string[]; pending: boolean }
-type SearchActions = { run: Cmd<{ text: string }, string[]> }
+// A fake API: 'duc' answers in 50 ms, 'duck' in 10 ms.
+async function fetchWords(text: string): Promise<string[]> {
+  await new Promise(resolve => setTimeout(resolve, text === 'duc' ? 50 : 10))
+  return ['duck', 'duckling', 'ducat'].filter(word => word.startsWith(text))
+}
 
-type HistoryState = { queries: string[] }
-type HistoryViews = { recent: string[] }
+type SearchState = { results: string[]; pending: boolean }
 
 declare module '@askrubberduck/eddy' {
   interface Domains {
-    search: DomainType<SearchState, SearchActions>
-    history: DomainType<HistoryState, {}, HistoryViews, 'search'>
+    search: DomainType<SearchState, { run: Cmd<string, string[]> }>
   }
 }
 
-const api = {
-  async search(text: string, signal: AbortSignal): Promise<string[]> {
-    await new Promise(resolve => setTimeout(resolve, 10))
-    return signal.aborted ? [] : ['duck', 'duckling', 'ducat'].filter(word => word.startsWith(text))
-  },
-}
-
 const search = defineDomain('search', [], {
-  state: { query: '', results: [], pending: false },
+  state: { results: [], pending: false },
   actions: {
-    run: cmd(async (input, ctx) => api.search(input.text, ctx.signal), {
+    run: cmd(text => fetchWords(text), {
       latest: true,
-      called: (_state, action) => ({ query: action.input.text, pending: true }),
+      called: { pending: true },
       done: (_state, action) => ({ results: action.result, pending: false }),
       failed: { pending: false },
     }),
   },
 })
+
+const scope = createScope({ domains: [search] })
+
+const slow = scope.emit('search.run', 'duc').catch((error: Error) => error.name)
+await scope.emit('search.run', 'duck')
+await new Promise(resolve => setTimeout(resolve, 100)) // give 'duc' time to answer
+
+console.log(await slow, scope.read('search').results)
+```
+
+It prints:
+
+```
+CommandAborted [ 'duck', 'duckling' ]
+```
+
+Delete `latest: true` and it prints `[ 'duck', 'duckling', 'ducat' ]` twice: the stale `duc`
+answer landed last and won.
+
+What you just used:
+
+- **`defineDomain`** declares a slice of state: its fields and its actions.
+- **`cmd`** is an async action. `called`, `done` and `failed` say how state changes at each stage.
+  The fetch function never touches `pending`; the stages do.
+- **`latest: true`** lets only the newest call land. The older call's promise rejects with
+  `CommandAborted`, and its answer never reaches state. A real handler takes `(text, ctx)` and
+  passes `ctx.signal` to `fetch`, so the old request is cancelled too.
+- **`declare module`** registers the domain's types once. After that `'search.run'` and its input
+  are type-checked everywhere.
+- **`createScope`** holds the state. `emit` sends an action; `read` returns the state.
+
+## A second domain, no import
+
+Add a history of searches that succeeded. It lives in its own domain and never imports `search`.
+Append this to `demo.mts`:
+
+```ts
+import { reduce, view } from '@askrubberduck/eddy'
+
+declare module '@askrubberduck/eddy' {
+  interface Domains {
+    // state, actions, views, neighbours
+    history: DomainType<{ queries: string[] }, {}, { recent: string[] }, 'search'>
+  }
+}
 
 const history = defineDomain('history', ['search'], {
   state: { queries: [] },
@@ -92,73 +96,118 @@ const history = defineDomain('history', ['search'], {
   views: {
     recent: view(
       state => state.queries,
-      queries => queries.slice(-5).reverse(),
+      queries => queries.slice(-3).reverse(),
     ),
   },
   on: {
-    'search.run.done': reduce((state, action) => ({ queries: [...state.queries, action.input.text] })),
+    'search.run.done': reduce((state, action) => ({ queries: [...state.queries, action.input] })),
   },
 })
 
-const scope = createScope({ domains: [search, history] })
-scope.on('*', action => console.log(action.type))
+const app = createScope({ domains: [search, history] })
+await app.emit('search.run', 'du')
+await app.emit('search.run', 'duck')
 
-const slow = scope.emit('search.run', { text: 'duc' })
-const fast = scope.emit('search.run', { text: 'duck' })
-
-await fast
-console.log(scope.read('search').results, scope.read('history').recent)
-await slow.catch((error: Error) => console.log(error.message))
+console.log(app.read('history').recent)
 ```
 
-It prints:
+It prints `[ 'duck', 'du' ]`.
 
+- `history` reacts to `'search.run.done'`, a string address. It lists `search` as a neighbour, and
+  the type checker holds it to that list.
+- `search` and `history` change in one transaction. A subscriber sees both changes or neither.
+- `recent` is a **view**: a derived value, memoised on `queries`, read like a field.
+- `app` is a second scope over the same domains. It starts from the seed state and shares
+  nothing with `scope`.
+
+## In React
+
+```tsx
+import { CommandAborted } from '@askrubberduck/eddy'
+import { createScopeHooks } from '@askrubberduck/eddy/react'
+
+const { useDomain, useEmit } = createScopeHooks(scope)
+
+function Search() {
+  const { results, pending } = useDomain('search')
+  const emit = useEmit()
+
+  const search = (text: string) => {
+    emit('search.run', text).catch(error => {
+      if (!(error instanceof CommandAborted)) console.error(error)
+    })
+  }
+
+  return (
+    <>
+      <input onChange={event => search(event.target.value)} />
+      <p>{pending ? 'Searching…' : results.join(', ')}</p>
+    </>
+  )
+}
 ```
-search.run
-search.run
-search.run.done
-[ 'duck', 'duckling' ] [ 'duck' ]
-Command 'search.run' was superseded by a newer call
+
+The component re-renders only when `search` changes. A call superseded while typing rejects with
+`CommandAborted`, so the component ignores that error and reports any other.
+
+## The whole model
+
+```text
+  component · test · socket
+            │
+            │  emit('search.run', 'duck')
+            ▼
+  ┌─────────────────────────── scope ───────────────────────────┐
+  │                                                             │
+  │   search ─────── 'search.run.done' ───────▶ history         │
+  │   state + views                             state + views   │
+  │                                                             │
+  │   one action, every domain that listens, one transaction    │
+  └─────────────────────────────────────────────────────────────┘
+            │
+            │  after commit
+            ▼
+  subscribe · watch · effects · scope.on · useDomain
 ```
 
-Line by line:
+| Word        | Means                                                                   |
+| ----------- | ----------------------------------------------------------------------- |
+| **domain**  | A slice of state with its actions, views and declared neighbours.       |
+| **action**  | Something that happens. `reduce` is synchronous; `cmd` is async.        |
+| **address** | Where an action lands: `search.run`, plus `search.run.done`, `.failed`. |
+| **view**    | A derived value, read like a field.                                     |
+| **scope**   | The object that holds the state. Two scopes share nothing.              |
 
-- Two `search.run` lines: two calls went out. Each folded `query` and `pending` into state.
-- One `search.run.done`: `latest` aborted the first call. Its answer never reached state.
-- `[ 'duck', 'duckling' ] [ 'duck' ]`: the result landed in `search` and `history` in one
-  transaction. `history` names `search` as a neighbour and listens on `search.run.done`. `recent` is
-  a view, read like a field.
-- The last line: the first call's promise rejected with `CommandAborted`.
+## Compared with Redux Toolkit
 
-## The same program in Redux Toolkit
+The same search and history in Redux Toolkit 2, with `createAsyncThunk`, need two extra pieces to
+let the newest call win:
 
-The same typeahead and history, the same final state, with Redux Toolkit 2 and `createAsyncThunk`. The
-two numbered comments mark what you write by hand to make the newest call win.
+1. A check in `rejected`. Without it, the aborted call sets `pending` to `false` while the newer one
+   is still running.
+2. A `runLatest` wrapper that aborts the previous call. Without it, the race comes back: the `duc`
+   answer lands last, and history records `duc`.
 
 <details>
-<summary>Show the Redux Toolkit program (about 70 lines)</summary>
+<summary>Show the Redux Toolkit program</summary>
 
 ```ts
 import { configureStore, createAsyncThunk, createSelector, createSlice } from '@reduxjs/toolkit'
-import type { Middleware } from '@reduxjs/toolkit'
 
-const api = {
-  async search(text: string, signal: AbortSignal): Promise<string[]> {
-    await new Promise(resolve => setTimeout(resolve, 10))
-    return signal.aborted ? [] : ['duck', 'duckling', 'ducat'].filter(word => word.startsWith(text))
-  },
+async function fetchWords(text: string): Promise<string[]> {
+  await new Promise(resolve => setTimeout(resolve, text === 'duc' ? 50 : 10))
+  return ['duck', 'duckling', 'ducat'].filter(word => word.startsWith(text))
 }
 
-const run = createAsyncThunk('search/run', (text: string, { signal }) => api.search(text, signal))
+const run = createAsyncThunk('search/run', (text: string) => fetchWords(text))
 
 const search = createSlice({
   name: 'search',
-  initialState: { query: '', results: [] as string[], pending: false },
+  initialState: { results: [] as string[], pending: false },
   reducers: {},
   extraReducers: builder =>
     builder
-      .addCase(run.pending, (state, action) => {
-        state.query = action.meta.arg
+      .addCase(run.pending, state => {
         state.pending = true
       })
       .addCase(run.fulfilled, (state, action) => {
@@ -166,7 +215,7 @@ const search = createSlice({
         state.pending = false
       })
       .addCase(run.rejected, (state, action) => {
-        // 1. the aborted call rejects after the newer one started: leave `pending` alone
+        // 1. the aborted call rejects while the newer one runs: leave `pending` alone
         if (!action.meta.aborted) state.pending = false
       }),
 })
@@ -181,24 +230,15 @@ const history = createSlice({
     }),
 })
 
-const log: Middleware = () => next => action => {
-  const result = next(action)
-  console.log((action as { type: string }).type)
-  return result
-}
-
-const store = configureStore({
-  reducer: { search: search.reducer, history: history.reducer },
-  middleware: getDefault => getDefault().concat(log),
-})
+const store = configureStore({ reducer: { search: search.reducer, history: history.reducer } })
 
 type RootState = ReturnType<typeof store.getState>
 const selectRecent = createSelector(
   (state: RootState) => state.history.queries,
-  queries => queries.slice(-5).reverse(),
+  queries => queries.slice(-3).reverse(),
 )
 
-// 2. hold the previous call somewhere, and abort it before the next one
+// 2. keep the previous call, and abort it before every new one
 let inFlight: ReturnType<ReturnType<typeof run>> | undefined
 function runLatest(text: string) {
   inFlight?.abort()
@@ -206,98 +246,43 @@ function runLatest(text: string) {
   return inFlight.unwrap()
 }
 
-const slow = runLatest('duc').catch((error: { message: string }) => error.message)
-const fast = runLatest('duck')
+const slow = runLatest('duc').catch((error: { name: string }) => error.name)
+await runLatest('duck')
+await new Promise(resolve => setTimeout(resolve, 100))
 
-await fast
-console.log(store.getState().search.results, selectRecent(store.getState()))
-console.log(await slow)
+console.log(await slow, store.getState().search.results, selectRecent(store.getState()))
 ```
 
-It prints the same state:
-
-```
-search/run/pending
-search/run/pending
-search/run/rejected
-search/run/fulfilled
-[ 'duck', 'duckling' ] [ 'duck' ]
-Aborted
-```
+It prints `AbortError [ 'duck', 'duckling' ] [ 'duck' ]`.
 
 </details>
 
-Both marked pieces earn their place. Drop the check under 1 and `pending` reads `false` while the
-newest call is still running. Drop the `abort()` under 2 and `history` records the stale `duc` as
-well.
+|                      | Redux Toolkit                                             | eddy                                        |
+| -------------------- | --------------------------------------------------------- | ------------------------------------------- |
+| newest call wins     | a guard in `rejected` and a wrapper every caller must use | `latest: true` on the command               |
+| another slice reacts | `extraReducers`, importing the thunk                      | `on: { 'search.run.done': ... }`, no import |
+| derived value        | `createSelector`, called with the state                   | a view, read as a field                     |
+| typing               | inferred from the code                                    | a `declare module` registry                 |
 
-The listener middleware (`cancelActiveListeners`) or RTK Query can hold "newest wins" in one place
-too. Either is a second mechanism beside the thunk; in eddy it is an option on the command.
+The registry is eddy's cost. It is also where `history` still depends on `search`: eddy removes the
+import, not the dependency. RTK's listener middleware or RTK Query can also make the newest call
+win; both are a mechanism beside the thunk, where eddy has an option on the command.
 
-### What changes
+<details>
+<summary>Where the rest of Redux Toolkit went</summary>
 
-|                           | Redux Toolkit with `createAsyncThunk`               | eddy                                     |
-| ------------------------- | --------------------------------------------------- | ---------------------------------------- |
-| newest call wins          | an `aborted` check and a `runLatest` wrapper        | `latest: true`                           |
-| where "newest wins" lives | in the wrapper, which every caller must use         | on the command, for every caller         |
-| another slice reacts      | it imports the thunk from the search slice's module | it names `'search.run.done'`, no import  |
-| a derived value           | a selector, on the slice or beside it, given state  | a view on the domain, read as a field    |
-| a spy on every action     | a middleware                                        | `scope.on('*', ...)`                     |
-| how many stores           | one per app, by convention                          | as many scopes as you need, sharing none |
+| Redux Toolkit                       | eddy                                                          |
+| ----------------------------------- | ------------------------------------------------------------- |
+| a slice                             | a domain                                                      |
+| `createAsyncThunk`                  | a `cmd`, with `called`, `done`, `failed`, `finally`           |
+| `extraReducers`                     | `on`, keyed by address                                        |
+| listener middleware                 | `effects` keyed by address, and `watch` on a value            |
+| `condition` (skip a duplicate call) | `join`, which shares the first call's result instead          |
+| `cancelActiveListeners`             | `latest`                                                      |
+| `createEntityAdapter`               | closest: an `instanced` domain, one copy of the domain per id |
+| the store                           | a scope                                                       |
 
-What eddy asks in return: a type registry. Each domain is declared once in a
-`declare module '@askrubberduck/eddy'` block, so every address string is checked. Redux Toolkit
-infers its types from the code and needs no such block. The registry is also where `history` still
-depends on `search`: it lists `search` as a neighbour, and the input type comes from `search`'s
-actions. eddy removes the import, not the dependency.
-
-### Where the rest of Redux Toolkit went
-
-| Redux Toolkit                       | eddy                                                                             |
-| ----------------------------------- | -------------------------------------------------------------------------------- |
-| a slice                             | a domain                                                                         |
-| `createAsyncThunk`                  | a `cmd`, with `called`, `done`, `failed`, `finally`                              |
-| `extraReducers`                     | `on`, keyed by address                                                           |
-| listener middleware                 | `effects` keyed by address, and `watch` on a value                               |
-| `condition` (skip a duplicate call) | `join` on a command: the second call gets the first call's result                |
-| `cancelActiveListeners`             | `latest` on a command                                                            |
-| `createEntityAdapter`               | an `instanced` domain: a whole copy of the domain per id, not a normalised table |
-| the store                           | a scope                                                                          |
-
-From Zustand: a scope stands where the store did.
-
-## In React
-
-The hooks come from the scope. A component re-renders only when the domain it read moves.
-
-```tsx
-import { CommandAborted } from '@askrubberduck/eddy'
-import { createScopeHooks } from '@askrubberduck/eddy/react'
-
-// `scope` is the one from the sixty-second program above
-const { useDomain, useEmit } = createScopeHooks(scope)
-
-function Search() {
-  const { query, results, pending } = useDomain('search')
-  const emit = useEmit()
-
-  const search = (text: string) => {
-    emit('search.run', { text }).catch(error => {
-      if (!(error instanceof CommandAborted)) console.error(error)
-    })
-  }
-
-  return (
-    <>
-      <input value={query} onChange={event => search(event.target.value)} />
-      <p>{pending ? 'Searching…' : results.join(', ')}</p>
-    </>
-  )
-}
-```
-
-A superseded call rejects with `CommandAborted`; that is the expected outcome while typing, so the
-component ignores it and reports anything else.
+</details>
 
 ## Who it is not for
 
@@ -308,11 +293,7 @@ component ignores it and reports anything else.
   it can be compared, frozen in development and persisted.
 - A build that needs an ECMAScript module artifact. The package is CommonJS.
 
-## Install
-
-```sh
-npm install @askrubberduck/eddy
-```
+## Requirements
 
 Node 20 or later. TypeScript 5.4 or later for the declarations. React 18 or 19, only if you import
 `@askrubberduck/eddy/react`. `/react` and `/testing` have fallbacks for resolvers that predate
