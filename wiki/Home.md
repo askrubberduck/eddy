@@ -21,6 +21,26 @@ listens, and it leaves you a little further along in your own thinking.
 | **view**    | A derived value declared on a domain, memoised on its input, and read beside the fields it derives from.     |
 | **scope**   | An object that hosts a set of domains and holds their state. Two scopes over the same domains share nothing. |
 
+## One action, end to end
+
+```text
+  component · test · socket
+            │
+            │  scope.emit('search.run', { text })              → Actions
+            ▼
+  ┌─────────────────────────── scope ───────────────────────────┐
+  │                                                             │
+  │   search ─────── 'search.run.done' ───────▶ history         │  → Domains
+  │   state + views                             state + views   │  → Views
+  │                                                             │
+  │   every domain that answers folds in one transaction        │  → State
+  └─────────────────────────────────────────────────────────────┘
+            │
+            │  after commit
+            ▼
+  subscribe · watch · effects · scope.on · useDomain           → Reactions, React
+```
+
 ## Reading order
 
 1. [Domains](Domains) — declaring one, typing it, and naming what it may reach.
