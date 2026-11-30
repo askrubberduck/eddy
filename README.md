@@ -135,6 +135,9 @@ Line by line:
 The same typeahead and history, the same final state, with Redux Toolkit 2 and `createAsyncThunk`. The
 two numbered comments mark what you write by hand to make the newest call win.
 
+<details>
+<summary>Show the Redux Toolkit program (about 70 lines)</summary>
+
 ```ts
 import { configureStore, createAsyncThunk, createSelector, createSlice } from '@reduxjs/toolkit'
 import type { Middleware } from '@reduxjs/toolkit'
@@ -221,6 +224,8 @@ search/run/fulfilled
 [ 'duck', 'duckling' ] [ 'duck' ]
 Aborted
 ```
+
+</details>
 
 Both marked pieces earn their place. Drop the check under 1 and `pending` reads `false` while the
 newest call is still running. Drop the `abort()` under 2 and `history` records the stale `duc` as
