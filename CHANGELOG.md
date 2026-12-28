@@ -6,6 +6,12 @@ repository.
 Versions follow [semantic versioning](https://semver.org/) with the `0.x` caveat the README states:
 **a minor release may break a public API until `1.0.0`.** That is what this document is for.
 
+## 0.4.10 — 2026-12-28
+
+Development tooling only. `prettier`, `tsx` and `@types/react` move to their latest patch versions.
+The package has no runtime dependencies, so nothing changes for a consumer. The code is unchanged
+from 0.4.9.
+
 ## 0.4.9 — 2026-12-24
 
 Development tooling only. `parse5` and `minimatch` move past known advisories. The package has no
